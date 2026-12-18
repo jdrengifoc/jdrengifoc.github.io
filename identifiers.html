@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Is this identifier any good? · Juan David Rengifo Castro</title>
+<meta name="description" content="Evaluating a person identifier in administrative data when there is no ground truth.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<p class="small"><a href="index.html">← Juan David Rengifo Castro</a></p>
+<h1 style="font-variant:normal;letter-spacing:0;font-size:1.9rem">Is this identifier any good? Evaluating record linkage without ground truth</h1>
+<p class="small">February 2025 · Work in progress at IDEA, Antioquia's development institute</p>
+
+<p>Colombia's school enrollment system, SIMAT, records every student enrolled in a public school each year. To follow a student over time, to know whether she repeated a grade, moved, or dropped out, you need an identifier that links her records across years. SIMAT provides one, but nobody had checked how well it works. And there is no ground truth to check it against.</p>
+<p>This note describes how I approached that problem for Antioquia, with 17 annual files from 2009 to 2025 and about 7.8 million records. The linking algorithm itself is still open work. What I have is a way to judge any identifier, including the official one.</p>
+
+<h2>1. First, make the data usable</h2>
+<p>The raw data were 17 Excel workbooks, each with its own sheets, headers, and quirks: years stored as text, decimals stored as strings, duplicated headers, empty rows, invalid municipality codes, a variable renamed from one year to the next. Across the files there were 131 variables spread over 1,299 columns, with gaps, rare fields, and the same concept under different names and types.</p>
+<p>I converted the sheets to Parquet, classified every variable, unified names and types against tables of allowed values, and covered each correction with unit tests and manual validation. The result has 73 informative variables in 1,069 columns.</p>
+<table>
+  <tr><th>Counting students by year and gender</th><th>Storage</th><th>Time</th><th>Memory</th></tr>
+  <tr><td>Original files</td><td>4.24 GB</td><td>about 8.5 minutes</td><td>1.34 GB for one file</td></tr>
+  <tr><td>Processed panel</td><td>387.5 MB</td><td>0.23 seconds</td><td>21.7 KB</td></tr>
+</table>
+<p>Two rules mattered more than any tool: never alter the original files, and store the metadata for each period, because codes change over time. The same variable can mean different things in different years.</p>
+
+<h2>2. What we want from an identifier</h2>
+<p>Entity resolution maps each record to an inferred entity. An identifier is one such map. I asked for five properties:</p>
+<table>
+  <tr><th>Property</th><th>Definition</th></tr>
+  <tr><td>Existence</td><td>Every record has one.</td></tr>
+  <tr><td>Uniqueness</td><td>It is unique for each person and year.</td></tr>
+  <tr><td>Internal coherence</td><td>It groups records of only one person.</td></tr>
+  <tr><td>Completeness</td><td>It groups all the records of that person.</td></tr>
+  <tr><td>Continuity, almost always</td><td>It does not create gaps in a trajectory beyond the real ones (temporary dropout, migration, missing data).</td></tr>
+</table>
+<p>Coherence and completeness are the two sides of linkage errors: merging different people, and splitting one person in two.</p>
+
+<h2>3. Turning properties into tests</h2>
+<p>Without ground truth, the evidence has to come from the records themselves. I separated the variables into two kinds:</p>
+<ul>
+  <li><strong>Structural variables</strong> should not change for a person: name, gender, ethnicity, and place and date of birth.</li>
+  <li><strong>Trajectory variables</strong> change in predictable ways: ID document, year, grade, repetition, transfers from private schools or other municipalities.</li>
+</ul>
+<p>With a dissimilarity measure <span class="math">d</span> over the structural variables and a tolerance <span class="math">ε</span>:</p>
+<ul>
+  <li><strong>Coherence test.</strong> An inferred entity is coherent if every pair of its records satisfies <span class="math">d(x<sub>i</sub>, x<sub>j</sub>) ≤ ε</span>.</li>
+  <li><strong>Completeness test.</strong> An identifier is complete if every pair of records with <span class="math">d(x<sub>i</sub>, x<sub>j</sub>) ≤ ε</span> gets the same entity.</li>
+</ul>
+<p>The tolerance matters. With exact matching, a single typo in a name reads as a coherence failure, so the test measures data entry as much as linkage. Choosing <span class="math">d</span> and <span class="math">ε</span> well is part of the open problem.</p>
+
+<h2>4. What the tests said</h2>
+<p>The official identifier passed well. Missing values and duplicates were a few dozen among millions of records. When records share the same structural variables, more than 99.8% of the groups carry a single identifier; grouping by ID document instead, about 99.3% do. About 84% of students show no gap at all in their yearly trajectory, and most of the rest have one. My conclusion: not perfect, with room for marginal gains, but an excellent identifier.</p>
+
+<h2>5. Why it matters: dropout</h2>
+<p>SIMAT has a variable that marks students who dropped out the previous year. It flags about half a percent of records, and it disappears after 2021. An identifier gives an alternative: look at who stops appearing.</p>
+<p>For students observed in year <span class="math">t</span> in a grade low enough that they cannot have graduated within <span class="math">h</span> years, I defined three rates:</p>
+<ul>
+  <li><strong>Permanent dropout at <span class="math">h</span> years:</strong> the share not seen in any of the next <span class="math">h</span> years.</li>
+  <li><strong>Eventual dropout:</strong> the share missing in at least one of those years.</li>
+  <li><strong>Transitory dropout:</strong> the share that disappears and then returns by year <span class="math">t + h</span>.</li>
+</ul>
+<p>By construction, permanent and transitory dropout never exceed eventual dropout, their sum never exceeds it either, and for <span class="math">h = 1</span> permanent and eventual coincide.</p>
+<p>The trajectory-based rates are several times higher than the administrative flag, in every grade. Part of the gap is upward bias, because a student who moves to another department or to a private school also disappears, so the rates are best read as bounds. Even so, the pattern supports the view that official records understate dropout, as Heckman and LaFontaine (2010) found for high school completion in the United States.</p>
+<blockquote>The dropout rate you report depends on the identifier you trust. Before estimating a program's effect on dropout, evaluate the identifier.</blockquote>
+
+<h2>6. Next steps</h2>
+<ol>
+  <li>Build a new identifier with probabilistic record linkage over structural and trajectory variables.</li>
+  <li>Compare it with the official one using the tests above.</li>
+  <li>Update the dropout measures with the better identifier.</li>
+</ol>
+<p>The same questions appear wherever people show up under changing names and records, from health registries to online platforms. If you work on them, <a href="mailto:jdrengifoc13@gmail.com">I would like to hear from you</a>.</p>
+
+<footer><a href="index.html">← Back to home</a></footer>
+</main>
+</body>
+</html>
